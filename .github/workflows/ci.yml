@@ -1,0 +1,79 @@
+name: DevSecOps Pipeline
+
+# Trigger the workflow on every push and pull request
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  security-checks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+    # 1. Checkout the code
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    # 2. Setup Python
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    # -----------------------------------------------
+    # 3. SAST - Secret Scanning with Gitleaks
+    # -----------------------------------------------
+    - name: Scan for secrets with Gitleaks
+      uses: gitleaks/gitleaks-action@v2
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    # -----------------------------------------------
+    # 4. SAST - Static Analysis with Bandit
+    # -----------------------------------------------
+    - name: Install Bandit
+      run: pip install bandit
+
+    - name: Run Bandit security scan
+      run: bandit -r . -f json -o bandit-report.json || true
+
+    - name: Upload Bandit report
+      uses: actions/upload-artifact@v4
+      with:
+        name: bandit-report
+        path: bandit-report.json
+
+    # -----------------------------------------------
+    # 5. SCA - Dependency Check with Safety
+    # -----------------------------------------------
+    - name: Install Safety
+      run: pip install safety
+
+    - name: Run Safety dependency scan
+      # This will fail the build if a vulnerability is found [citation:3]
+      run: safety check -r requirements.txt --full-report
+
+    # -----------------------------------------------
+    # 6. Container Security - Build & Scan with Trivy
+    # -----------------------------------------------
+    - name: Build Docker image
+      run: docker build -t devsecops-demo:latest .
+
+    - name: Scan image with Trivy
+      uses: aquasecurity/trivy-action@master
+      with:
+        image-ref: 'devsecops-demo:latest'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+        exit-code: '1' # Fail if critical/high vulnerabilities found [citation:2]
+        severity: 'CRITICAL,HIGH'
+
+    - name: Upload Trivy results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: 'trivy-results.sarif'
